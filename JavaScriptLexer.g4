@@ -1,165 +1,761 @@
-// ==========================================================================
-// JavaScript Lexical Analyzer (ECMAScript 2025 subset)
-// Phase 1 of the Compilers Project
-// ==========================================================================
+
 lexer grammar JavaScriptLexer;
 
+// ==========================================================================
+// JavaScript Lexical Analyzer (ECMAScript-oriented subset)
+// Phase 1 - Compilers Project
+//
+// Expanded version:
+// - Unicode-aware identifiers
+// - Escaped identifier characters
+// - Numeric separators
+// - BigInt, binary, octal and hexadecimal literals
+// - Legacy numeric forms
+// - String escape sequences
+// - Unterminated string detection
+// - Multiline comments using lexer modes
+// - Hashbang comments
+// - HTML-like legacy comments
+// - Expanded keywords and operators
+// - Lexical error tokens
+//
+// This is NOT a complete ECMAScript 2025 implementation.
+// Context-sensitive regex literals and template interpolation
+// are intentionally reserved for a later phase.
+// ==========================================================================
 
 
-// Import error handling rules from the separate JavaScriptErrors.g4 file.
-// ANTLR appends imported rules at the end of this file, ensuring that valid
-// tokens (defined below) take precedence over error catch-all rules.
-import JavaScriptErrors;
+// ==========================================================================
+// 1. VIRTUAL TOKENS
+// ==========================================================================
+// These token types are emitted by lexer mode rules using the type() command.
+// They do not need to match input text directly in the default mode.
 
-// Virtual tokens used by the multi-line comment lexer mode
 tokens {
     MULTI_LINE_COMMENT,
     UNTERMINATED_COMMENT
 }
 
-// ==========================================================================
-// 1. RESERVED KEYWORDS & LITERALS
-// ==========================================================================
-// Keywords must be defined BEFORE the generic IDENTIFIER rule.
-// In ANTLR, if two rules match the same text length, the first one wins.
-
-// Standard control flow and declaration keywords
-BREAK:'break'; CASE:'case'; CATCH:'catch'; CLASS:'class'; CONST:'const';
-CONTINUE:'continue'; DEBUGGER:'debugger'; DEFAULT:'default'; DELETE:'delete';
-DO:'do'; ELSE:'else'; EXPORT:'export'; EXTENDS:'extends'; FINALLY:'finally';
-FOR:'for'; FUNCTION:'function'; IF:'if'; IMPORT:'import'; IN:'in';
-INSTANCEOF:'instanceof'; LET:'let'; NEW:'new'; RETURN:'return'; SUPER:'super';
-SWITCH:'switch'; THIS:'this'; THROW:'throw'; TRY:'try'; TYPEOF:'typeof';
-VAR:'var'; VOID:'void'; WHILE:'while'; WITH:'with'; YIELD:'yield';
-
-// Strict mode reserved words and contextual keywords
-ENUM:'enum'; AWAIT:'await'; IMPLEMENTS:'implements'; INTERFACE:'interface';
-PACKAGE:'package'; PRIVATE:'private'; PROTECTED:'protected'; PUBLIC:'public';
-STATIC:'static'; ASYNC:'async'; OF:'of'; GET:'get'; SET:'set';
-TARGET:'target'; 
-
-// Special literal keywords
-NULL:'null';
-BOOLEAN_LITERAL : 'true' | 'false' ;
 
 // ==========================================================================
-// 2. NUMERIC LITERALS (ES2021+ with Numeric Separators & Annex B)
+// 2. HASHBANG COMMENT
 // ==========================================================================
-// Order matters: prefixed numbers (Hex/Oct/Bin) and BigInt must be checked 
-// before standard Integers and Floats to ensure longest match.
+// Hashbangs are commonly used in executable JavaScript files.
+//
+// Example:
+// #!/usr/bin/env node
+//
+// This rule recognizes a hashbang wherever it appears.
+// Strict position-at-file-start validation is not implemented yet.
 
-// BigInt: Integer, Hex, Octal, or Binary followed by 'n'
-BIGINT_LITERAL
-    : ( '0' [xX] HEX_DIGIT ( '_'? HEX_DIGIT )*
-      | '0' [oO] [0-7]     ( '_'? [0-7] )*
-      | '0' [bB] [01]      ( '_'? [01] )*
-      | DECIMAL_INTEGER ) 'n'
+HASHBANG_COMMENT
+    : '#!' ~[\r\n\u2028\u2029]* -> channel(HIDDEN)
     ;
 
-// Prefixed numbers with optional ES2021 numeric separators (e.g., 0xDE_AD_BE_EF)
-HEX_NUMBER    : '0' [xX] HEX_DIGIT ( '_'? HEX_DIGIT )* ;
-OCTAL_NUMBER  : '0' [oO] [0-7]     ( '_'? [0-7] )* ;
-BINARY_NUMBER : '0' [bB] [01]      ( '_'? [01] )* ;
 
-// Annex B (Legacy): Sloppy-mode octals (e.g., 0777) and non-octal decimals (08, 09)
-LEGACY_OCTAL_NUMBER : '0' [0-7]+ ;        
-NON_OCTAL_DECIMAL   : '0' [89] [0-9]* ;   
+// ==========================================================================
+// 3. KEYWORDS AND RESERVED WORDS
+// ==========================================================================
+// Keywords are placed before IDENTIFIER.
+// ANTLR resolves equal-length matches using rule order.
+//
+// Some words here are contextual keywords or future reserved words.
+// Treating them as separate tokens is convenient for a lexer assignment,
+// but a complete ECMAScript parser must consider their contexts.
 
-// Floating point numbers (e.g., 3.14, .5, 1e10, 1_000.5_0)
+BREAK       : 'break';
+CASE        : 'case';
+CATCH       : 'catch';
+CLASS       : 'class';
+CONST       : 'const';
+CONTINUE    : 'continue';
+DEBUGGER    : 'debugger';
+DEFAULT     : 'default';
+DELETE      : 'delete';
+DO          : 'do';
+ELSE        : 'else';
+EXPORT      : 'export';
+EXTENDS     : 'extends';
+FINALLY     : 'finally';
+FOR         : 'for';
+FUNCTION    : 'function';
+IF          : 'if';
+IMPORT      : 'import';
+IN          : 'in';
+INSTANCEOF  : 'instanceof';
+LET         : 'let';
+NEW         : 'new';
+RETURN      : 'return';
+SUPER       : 'super';
+SWITCH      : 'switch';
+THIS        : 'this';
+THROW       : 'throw';
+TRY         : 'try';
+TYPEOF      : 'typeof';
+VAR         : 'var';
+VOID        : 'void';
+WHILE       : 'while';
+WITH        : 'with';
+YIELD       : 'yield';
+
+ENUM        : 'enum';
+AWAIT       : 'await';
+IMPLEMENTS  : 'implements';
+INTERFACE   : 'interface';
+PACKAGE     : 'package';
+PRIVATE     : 'private';
+PROTECTED   : 'protected';
+PUBLIC      : 'public';
+STATIC      : 'static';
+
+ASYNC       : 'async';
+OF          : 'of';
+GET         : 'get';
+SET         : 'set';
+AS          : 'as';
+FROM        : 'from';
+TARGET      : 'target';
+
+NULL        : 'null';
+BOOLEAN_LITERAL
+    : 'true'
+    | 'false'
+    ;
+
+
+// ==========================================================================
+// 4. NUMERIC LITERALS
+// ==========================================================================
+// JavaScript supports decimal, hexadecimal, binary, octal, floating-point
+// and BigInt numeric literals.
+//
+// Numeric separators (_) are allowed between digits, but not at the
+// beginning, end or in consecutive positions.
+//
+// BigInt literals use the suffix 'n' and cannot contain a decimal point
+// or exponent notation.
+
+BIGINT_LITERAL
+    : (
+          '0' [xX] HEX_DIGIT ( '_'? HEX_DIGIT )*
+        | '0' [oO] OCTAL_DIGIT ( '_'? OCTAL_DIGIT )*
+        | '0' [bB] BINARY_DIGIT ( '_'? BINARY_DIGIT )*
+        | DECIMAL_INTEGER
+      ) 'n'
+    ;
+
+HEX_NUMBER
+    : '0' [xX] HEX_DIGIT ( '_'? HEX_DIGIT )*
+    ;
+
+OCTAL_NUMBER
+    : '0' [oO] OCTAL_DIGIT ( '_'? OCTAL_DIGIT )*
+    ;
+
+BINARY_NUMBER
+    : '0' [bB] BINARY_DIGIT ( '_'? BINARY_DIGIT )*
+    ;
+
+// Annex B legacy octal representation.
+// Examples: 077, 0123
+//
+// These forms may be restricted in strict mode in actual JavaScript.
+
+LEGACY_OCTAL_NUMBER
+    : '0' [0-7]+
+    ;
+
+// Annex B legacy non-octal decimal representations.
+// Examples: 08, 09, 0129
+
+NON_OCTAL_DECIMAL
+    : '0' [89] [0-9]*
+    ;
+
+// Floating-point numbers.
+//
+// Supported examples:
+// 3.14
+// 3.
+// .5
+// 3.14e2
+// 1e10
+// 1_000.50
+
 FLOAT_NUMBER
     : DECIMAL_INTEGER '.' SEP_DIGITS? DECIMAL_EXPONENT?
     | '.' SEP_DIGITS DECIMAL_EXPONENT?
     | DECIMAL_INTEGER DECIMAL_EXPONENT
     ;
 
-// Standard base-10 integers (e.g., 42, 1_000_000)
-INTEGER_NUMBER : DECIMAL_INTEGER ;
+// Standard decimal integers.
 
-// ==========================================================================
-// 3. STRING LITERALS & TEMPLATE LITERALS
-// ==========================================================================
-// Handles single and double quotes, escape sequences, and line continuations.
-// '\\' ( '\r'? '\n' | . ) allows a backslash to escape ANY character, 
-// including Windows (CRLF) and Unix (LF) line breaks for line continuation.
-STRING_LITERAL
-    : '\'' ( '\\' ( '\r'? '\n' | . ) | ~['\\\r\n] )* '\''
-    | '"'  ( '\\' ( '\r'? '\n' | . ) | ~["\\\r\n] )* '"'
+INTEGER_NUMBER
+    : DECIMAL_INTEGER
     ;
 
-// Template literals (backticks). They can span multiple lines natively.
-// '${...}' interpolation is treated as part of the string at the lexical level.
-TEMPLATE_LITERAL : '`' ( '\\' . | ~[`\\] )* '`' ;
 
 // ==========================================================================
-// 4. COMMENTS
+// 5. MALFORMED NUMERIC LITERALS
 // ==========================================================================
-// Single-line comments consume everything up to (but not including) the newline.
-SINGLE_LINE_COMMENT : '//' ~[\r\n]* ;
+// These rules recognize common invalid numeric forms.
+//
+// They are deliberately placed after the valid numeric rules.
+// ANTLR still selects the longest matching rule.
+//
+// Examples:
+// 0xG
+// 0b102
+// 0o89
+// 1__2
+// 1_
+// 1e+
+// 12.5n
 
-// Multi-line comments use a Lexer Mode to safely handle nested characters 
-// and properly detect unterminated comments at EOF.
-BLOCK_COMMENT_START : '/*' -> more, pushMode(COMMENT_MODE) ;
+INVALID_HEX_NUMBER
+    : '0' [xX] [a-zA-Z0-9_]*
+    ;
+
+INVALID_BINARY_NUMBER
+    : '0' [bB] [a-zA-Z0-9_]*
+    ;
+
+INVALID_OCTAL_NUMBER
+    : '0' [oO] [a-zA-Z0-9_]*
+    ;
+
+INVALID_NUMERIC_SEPARATOR
+    : [0-9]+ '__' [0-9]*
+    | [0-9]+ '_'
+    | '0' [xXbBoO] '_' [a-zA-Z0-9_]*
+    ;
+
+INVALID_EXPONENT
+    : [0-9]+ [eE] [+-]?
+    | [0-9]+ '.' [0-9]* [eE] [+-]?
+    ;
+
+INVALID_BIGINT
+    : [0-9]+ '.' [0-9]+ 'n'
+    | [0-9]+ [eE] [+-]? [0-9]+ 'n'
+    ;
+
+
+
+ // ==========================================================================
+ // 6. STRING LITERALS
+ // ==========================================================================
+ // Single-quoted and double-quoted strings use separate character fragments.
+ // This allows a string to contain the opposite quote without escaping it.
+ //
+ // Supported escapes include:
+ // - Simple escapes: \n, \t, \r, \b, \f, \v
+ // - Escaped quotes and backslashes
+ // - Hex escapes: \xFF
+ // - Unicode escapes: \uFFFF and \u{1F600}
+ // - Escaped line continuations: LF, CR, CRLF, U+2028 and U+2029
+ //
+ // This is lexical recognition, not complete semantic escape validation.
+
+STRING_LITERAL
+    : '\'' SINGLE_STRING_CHARACTER* '\''
+    | '"' DOUBLE_STRING_CHARACTER* '"'
+    ;
+
+UNTERMINATED_SINGLE_STRING
+    : '\'' SINGLE_STRING_CHARACTER* ( '\r'? '\n' | '\u2028' | '\u2029' | EOF )
+    ;
+
+UNTERMINATED_DOUBLE_STRING
+    : '"' DOUBLE_STRING_CHARACTER* ( '\r'? '\n' | '\u2028' | '\u2029' | EOF )
+    ;
 
 // ==========================================================================
-// 5. IDENTIFIERS & SPECIAL TOKENS
+// 7. TEMPLATE LITERALS
 // ==========================================================================
-// ES2023 Hashbang comments (e.g., #!/usr/bin/env node) must be checked 
-// before the generic Private Identifier (#name) rule.
-HASHBANG_COMMENT   : '#!' ~[\r\n]* ;                 
+// Template literals may span multiple lines and contain escaped characters.
+//
+// Examples:
+// `Hello`
+// `Hello\nWorld`
+// `Value: ${x}`
+//
+// In this version, the entire template is recognized as one opaque token.
+// Expressions inside ${...} are NOT separately tokenized yet.
 
-// Standard JS identifiers and ES2022 Private Class fields (#privateVar)
-IDENTIFIER         : IdentifierStart IdentifierPart* ;
-PRIVATE_IDENTIFIER : '#' IdentifierStart IdentifierPart* ;
+TEMPLATE_LITERAL
+    : '`' ( '\\' . | ~[`\\] )* '`'
+    ;
 
-// ==========================================================================
-// 6. OPERATORS & PUNCTUATION
-// ==========================================================================
-// Multi-character operators are defined first to ensure longest-match precedence.
-STRICT_EQUAL:'==='; STRICT_NOT_EQUAL:'!=='; UNSIGNED_RIGHT_ASSIGN:'>>>=';
-EXPONENT_ASSIGN:'**='; SHIFT_LEFT_ASSIGN:'<<='; SHIFT_RIGHT_ASSIGN:'>>=';
-AND_ASSIGN:'&&='; OR_ASSIGN:'||='; NULLISH_ASSIGN:'??=';
-OPTIONAL_CHAIN:'?.'; INCREMENT:'++'; DECREMENT:'--'; EXPONENT:'**';
-LEFT_SHIFT:'<<'; RIGHT_SHIFT:'>>'; UNSIGNED_RIGHT_SHIFT:'>>>';
-LESS_EQUAL:'<='; GREATER_EQUAL:'>='; EQUAL:'=='; NOT_EQUAL:'!=';
-LOGICAL_AND:'&&'; LOGICAL_OR:'||'; NULLISH:'??';
-PLUS_ASSIGN:'+='; MINUS_ASSIGN:'-='; MULTIPLY_ASSIGN:'*=';
-DIVIDE_ASSIGN:'/='; MODULO_ASSIGN:'%='; BIT_AND_ASSIGN:'&=';
-BIT_OR_ASSIGN:'|='; BIT_XOR_ASSIGN:'^='; ARROW:'=>'; ASSIGN:'=';
-PLUS:'+'; MINUS:'-'; MULTIPLY:'*'; DIVIDE:'/'; MODULO:'%';
-BIT_AND:'&'; BIT_OR:'|'; BIT_XOR:'^'; BIT_NOT:'~'; LOGICAL_NOT:'!';
-LESS_THAN:'<'; GREATER_THAN:'>'; QUESTION:'?'; COLON:':'; SEMICOLON:';';
-COMMA:','; DOT:'.'; ELLIPSIS:'...';
-LEFT_PAREN:'('; RIGHT_PAREN:')'; LEFT_BRACE:'{'; RIGHT_BRACE:'}';
-LEFT_BRACKET:'['; RIGHT_BRACKET:']';
+UNTERMINATED_TEMPLATE
+    : '`' ( '\\' . | ~[`\\] )* EOF
+    ;
+
 
 // ==========================================================================
-// 7. WHITESPACE
+// 8. COMMENTS
 // ==========================================================================
-// Spaces, tabs, form feeds, and newlines are skipped and not emitted as tokens.
-WS : [ \t\r\n\u000C]+ -> skip ;
+// Single-line comments consume characters until a line terminator.
+//
+// Example:
+// // comment
+
+SINGLE_LINE_COMMENT
+    : '//' ~[\r\n\u2028\u2029]* -> channel(HIDDEN)
+    ;
+
+// Multiline comments use a lexer mode.
+//
+// 'more' preserves the text of the comment while the lexer consumes it.
+// When the closing delimiter is found, the complete comment is emitted
+// as MULTI_LINE_COMMENT.
+//
+// If EOF is reached first, UNTERMINATED_COMMENT is emitted instead.
+
+BLOCK_COMMENT_START
+    : '/*' -> more, pushMode(COMMENT_MODE)
+    ;
+
 
 // ==========================================================================
-// FRAGMENTS (Helper rules, never emitted as tokens)
+// 9. LEGACY HTML-LIKE COMMENTS
 // ==========================================================================
-fragment SEP_DIGITS       : [0-9] ( '_'? [0-9] )* ;
-fragment DECIMAL_INTEGER  : '0' | [1-9] ( '_'? [0-9] )* ;
-fragment DECIMAL_EXPONENT : [eE] [+-]? SEP_DIGITS ;
-fragment HEX_DIGIT        : [0-9a-fA-F] ;
-fragment IdentifierStart  : [a-zA-Z_$] ;
-fragment IdentifierPart   : [a-zA-Z0-9_$] ;
+// Annex B legacy comment forms.
+//
+// These are recognized as tokens, but full JavaScript restrictions
+// on where these forms may appear are not implemented.
+
+HTML_OPEN_COMMENT
+    : '<!--' ~[\r\n\u2028\u2029]* -> channel(HIDDEN)
+    ;
+
+HTML_CLOSE_COMMENT
+    : '-->' ~[\r\n\u2028\u2029]* -> channel(HIDDEN)
+    ;
+
 
 // ==========================================================================
-// MULTI-LINE COMMENT MODE
+// 10. IDENTIFIERS
 // ==========================================================================
-// When '/*' is encountered, the lexer enters this mode to safely consume 
-// characters until '*/' is found, preventing conflicts with other rules.
+// Identifiers can begin with Unicode letters, $, _, or Unicode escape
+// sequences. Identifier continuation characters include Unicode marks,
+// digits, connector punctuation and zero-width joiners.
+//
+// This is a practical Unicode-aware approximation of ECMAScript's
+// IdentifierStart and IdentifierPart rules.
+//
+// Unicode escapes in identifiers are recognized lexically.
+// The lexer does not decode escaped identifiers to compare their values
+// against keywords, so escaped keyword spellings require further validation.
+
+PRIVATE_IDENTIFIER
+    : '#' IdentifierStart IdentifierPart*
+    ;
+
+IDENTIFIER
+    : IdentifierStart IdentifierPart*
+    ;
+
+
+// ==========================================================================
+// 11. OPERATORS AND PUNCTUATION
+// ==========================================================================
+// Multi-character operators are placed before single-character operators.
+// ANTLR also uses longest-match behavior.
+//
+// This section covers common ECMAScript operators and punctuation,
+// including optional chaining, nullish coalescing and assignment operators.
+
+STRICT_EQUAL
+    : '==='
+    ;
+
+STRICT_NOT_EQUAL
+    : '!=='
+    ;
+
+UNSIGNED_RIGHT_ASSIGN
+    : '>>>='
+    ;
+
+EXPONENT_ASSIGN
+    : '**='
+    ;
+
+SHIFT_LEFT_ASSIGN
+    : '<<='
+    ;
+
+SHIFT_RIGHT_ASSIGN
+    : '>>='
+    ;
+
+AND_ASSIGN
+    : '&&='
+    ;
+
+OR_ASSIGN
+    : '||='
+    ;
+
+NULLISH_ASSIGN
+    : '??='
+    ;
+
+OPTIONAL_CHAIN
+    : '?.'
+    ;
+
+INCREMENT
+    : '++'
+    ;
+
+DECREMENT
+    : '--'
+    ;
+
+EXPONENT
+    : '**'
+    ;
+
+LEFT_SHIFT
+    : '<<'
+    ;
+
+RIGHT_SHIFT
+    : '>>'
+    ;
+
+UNSIGNED_RIGHT_SHIFT
+    : '>>>'
+    ;
+
+LESS_EQUAL
+    : '<='
+    ;
+
+GREATER_EQUAL
+    : '>='
+    ;
+
+EQUAL
+    : '=='
+    ;
+
+NOT_EQUAL
+    : '!='
+    ;
+
+LOGICAL_AND
+    : '&&'
+    ;
+
+LOGICAL_OR
+    : '||'
+    ;
+
+NULLISH
+    : '??'
+    ;
+
+PLUS_ASSIGN
+    : '+='
+    ;
+
+MINUS_ASSIGN
+    : '-='
+    ;
+
+MULTIPLY_ASSIGN
+    : '*='
+    ;
+
+DIVIDE_ASSIGN
+    : '/='
+    ;
+
+MODULO_ASSIGN
+    : '%='
+    ;
+
+BIT_AND_ASSIGN
+    : '&='
+    ;
+
+BIT_OR_ASSIGN
+    : '|='
+    ;
+
+BIT_XOR_ASSIGN
+    : '^='
+    ;
+
+ARROW
+    : '=>'
+    ;
+
+ELLIPSIS
+    : '...'
+    ;
+
+ASSIGN
+    : '='
+    ;
+
+PLUS
+    : '+'
+    ;
+
+MINUS
+    : '-'
+    ;
+
+MULTIPLY
+    : '*'
+    ;
+
+DIVIDE
+    : '/'
+    ;
+
+MODULO
+    : '%'
+    ;
+
+BIT_AND
+    : '&'
+    ;
+
+BIT_OR
+    : '|'
+    ;
+
+BIT_XOR
+    : '^'
+    ;
+
+BIT_NOT
+    : '~'
+    ;
+
+LOGICAL_NOT
+    : '!'
+    ;
+
+LESS_THAN
+    : '<'
+    ;
+
+GREATER_THAN
+    : '>'
+    ;
+
+QUESTION
+    : '?'
+    ;
+
+COLON
+    : ':'
+    ;
+
+SEMICOLON
+    : ';'
+    ;
+
+COMMA
+    : ','
+    ;
+
+DOT
+    : '.'
+    ;
+
+LEFT_PAREN
+    : '('
+    ;
+
+RIGHT_PAREN
+    : ')'
+    ;
+
+LEFT_BRACE
+    : '{'
+    ;
+
+RIGHT_BRACE
+    : '}'
+    ;
+
+LEFT_BRACKET
+    : '['
+    ;
+
+RIGHT_BRACKET
+    : ']'
+    ;
+
+
+// ==========================================================================
+// 12. WHITESPACE AND LINE TERMINATORS
+// ==========================================================================
+// ECMAScript includes a number of Unicode whitespace characters.
+//
+// Whitespace and line terminators are skipped in this lexer.
+// A parser-oriented implementation may instead preserve line terminators
+// on a hidden channel to support automatic semicolon insertion.
+
+WS
+    : [\t\u000B\u000C\u0020\u00A0\uFEFF]+ -> skip
+    ;
+
+LINE_TERMINATOR
+    : [\r\n\u2028\u2029]+ -> skip
+    ;
+
+
+// ==========================================================================
+// 13. ERROR CHARACTER
+// ==========================================================================
+// If no other rule matches, any character becomes ERROR_CHAR.
+//
+// This prevents the lexer from silently ignoring unknown characters.
+// Main.java should inspect this token and report it as a lexical error.
+
+ERROR_CHAR
+    : .
+    ;
+
+
+// ==========================================================================
+// 14. FRAGMENT RULES
+// ==========================================================================
+// Fragments are helper rules that are never emitted as independent tokens.
+// They are used by other lexer rules.
+
+// Numeric fragments
+
+fragment DECIMAL_INTEGER
+    : '0'
+    | [1-9] ( '_'? [0-9] )*
+    ;
+
+fragment SEP_DIGITS
+    : [0-9] ( '_'? [0-9] )*
+    ;
+
+fragment DECIMAL_EXPONENT
+    : [eE] [+-]? SEP_DIGITS
+    ;
+
+fragment HEX_DIGIT
+    : [0-9a-fA-F]
+    ;
+
+fragment OCTAL_DIGIT
+    : [0-7]
+    ;
+
+fragment BINARY_DIGIT
+    : [01]
+    ;
+
+fragment HEX_ESCAPE_DIGIT
+    : [0-9a-fA-F]
+    ;
+
+
+
+ // ==========================================================================
+ // STRING FRAGMENTS
+ // ==========================================================================
+
+ // Characters allowed inside a single-quoted string.
+ // Double quotes are allowed without escaping.
+
+fragment SINGLE_STRING_CHARACTER
+    : ~['\\\r\n\u2028\u2029]
+    | ESCAPE_SEQUENCE
+    | LINE_CONTINUATION
+    ;
+
+ // Characters allowed inside a double-quoted string.
+ // Single quotes are allowed without escaping.
+
+fragment DOUBLE_STRING_CHARACTER
+    : ~["\\\r\n\u2028\u2029]
+    | ESCAPE_SEQUENCE
+    | LINE_CONTINUATION
+    ;
+
+ // Common JavaScript escape sequences.
+
+fragment ESCAPE_SEQUENCE
+    : '\\' [btnfrv\\'"`]
+    | '\\' '0'
+    | '\\' 'x' HEX_ESCAPE_DIGIT HEX_ESCAPE_DIGIT
+    | '\\' 'u' HEX_ESCAPE_DIGIT HEX_ESCAPE_DIGIT HEX_ESCAPE_DIGIT HEX_ESCAPE_DIGIT
+    | '\\' 'u' '{' HEX_ESCAPE_DIGIT+ '}'
+    | '\\' [1-9]
+    ;
+
+ // Line continuation: backslash followed by a line terminator.
+ // CRLF must be handled as a single pair, not two separate characters.
+
+fragment LINE_CONTINUATION
+    : '\\' '\r\n'
+    | '\\' [\r\n\u2028\u2029]
+    ;
+
+// Unicode identifier fragments
+
+fragment IdentifierStart
+    : [a-zA-Z_$]
+    | [\p{L}]
+    | [\p{Nl}]
+    | UnicodeEscapeSequence
+    ;
+
+fragment IdentifierPart
+    : IdentifierStart
+    | [0-9]
+    | [\p{Mn}]
+    | [\p{Mc}]
+    | [\p{Nd}]
+    | [\p{Pc}]
+    | '\u200C'
+    | '\u200D'
+    ;
+
+fragment UnicodeEscapeSequence
+    : '\\' 'u' HEX_ESCAPE_DIGIT HEX_ESCAPE_DIGIT HEX_ESCAPE_DIGIT HEX_ESCAPE_DIGIT
+    | '\\' 'u' '{' HEX_ESCAPE_DIGIT+ '}'
+    ;
+
+
+// ==========================================================================
+// 15. MULTILINE COMMENT MODE
+// ==========================================================================
+// After BLOCK_COMMENT_START, the lexer switches into COMMENT_MODE.
+//
+// The 'more' command accumulates comment characters rather than emitting
+// separate tokens. The comment is emitted only when it closes or EOF occurs.
+
 mode COMMENT_MODE;
 
-// Closing delimiter: emits the complete comment token and returns to default mode.
-COMMENT_END     : '*/' -> type(MULTI_LINE_COMMENT), popMode ;
+// Closing delimiter: emits the complete comment token and exits the mode.
 
-// Keep collecting comment characters silently.
-COMMENT_CONTENT : .    -> more ;
+COMMENT_END
+    : '*/' -> type(MULTI_LINE_COMMENT), channel(HIDDEN),popMode
+    ;
 
-// Reached EOF without finding '*/': emits an unterminated comment error token.
-COMMENT_EOF     : EOF  -> type(UNTERMINATED_COMMENT), popMode ;
+// Continue accumulating the comment.
+
+COMMENT_CONTENT
+    : . -> more
+    ;
+
+// EOF without a closing delimiter.
+
+COMMENT_EOF
+    : EOF -> type(UNTERMINATED_COMMENT), popMode
+    ;
