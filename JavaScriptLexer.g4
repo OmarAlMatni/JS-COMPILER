@@ -15,14 +15,71 @@ lexer grammar JavaScriptLexer;
 // - Unterminated string detection
 // - Multiline comments using lexer modes
 // - Hashbang comments
-// - HTML-like legacy comments
 // - Expanded keywords and operators
+// - Context-sensitive regular-expression literals
+// - Template literals with nested ${ ... } interpolation (one token)
 // - Lexical error tokens
 //
+// Line terminators are kept on the HIDDEN channel (not skipped) so that the
+// parser can implement Automatic Semicolon Insertion (ASI).
+//
 // This is NOT a complete ECMAScript 2025 implementation.
-// Context-sensitive regex literals and template interpolation
-// are intentionally reserved for a later phase.
 // ==========================================================================
+
+@lexer::members {
+    // Type of the last token emitted on the default channel. Used to decide
+    // whether a '/' starts a regular-expression literal or is a division.
+    private int lastSignificantType = -1;
+
+    // For each open '(' : was it the head of if / while / for / with ?
+    private final java.util.ArrayDeque<Boolean> parenIsControl = new java.util.ArrayDeque<>();
+    // Did the most recent ')' close such a head?   if (x) /re/.test(y)
+    private boolean closedControlParen = false;
+
+    @Override
+    public Token nextToken() {
+        Token t = super.nextToken();
+        if (t.getChannel() == Token.DEFAULT_CHANNEL) {
+            if (t.getType() == LEFT_PAREN) {
+                parenIsControl.push(lastSignificantType == IF || lastSignificantType == WHILE
+                        || lastSignificantType == FOR || lastSignificantType == WITH);
+            } else if (t.getType() == RIGHT_PAREN) {
+                closedControlParen = !parenIsControl.isEmpty() && parenIsControl.pop();
+            }
+            lastSignificantType = t.getType();
+        }
+        return t;
+    }
+
+    @Override
+    public void reset() {
+        super.reset();
+        lastSignificantType = -1;
+        parenIsControl.clear();
+        closedControlParen = false;
+    }
+
+    // A '/' is a division operator right after a value (identifier, literal,
+    // ')' ']' ...). In every other position it starts a regex literal.
+    private boolean regexAllowed() {
+        switch (lastSignificantType) {
+            case IDENTIFIER: case PRIVATE_IDENTIFIER:
+            case INTEGER_NUMBER: case FLOAT_NUMBER: case HEX_NUMBER:
+            case OCTAL_NUMBER: case BINARY_NUMBER: case LEGACY_OCTAL_NUMBER:
+            case NON_OCTAL_DECIMAL: case BIGINT_LITERAL:
+            case STRING_LITERAL: case TEMPLATE_LITERAL: case REGEX_LITERAL:
+            case BOOLEAN_LITERAL: case NULL: case THIS: case SUPER:
+            case GET: case SET: case AS: case FROM: case TARGET:
+            case RIGHT_BRACKET:
+            case INCREMENT: case DECREMENT:
+                return false;
+            case RIGHT_PAREN:
+                return closedControlParen;
+            default:
+                return true;
+        }
+    }
+}
 
 
 // ==========================================================================
@@ -240,6 +297,15 @@ INVALID_BIGINT
     | [0-9]+ [eE] [+-]? [0-9]+ 'n'
     ;
 
+// ECMAScript: the character right after a numeric literal must not be an
+// identifier start ("3in", "123abc", "5x"). Placed last among the number
+// rules: when a valid number and this rule match the same length (0xFF, 1e5,
+// 10n, 1_000) the earlier valid rule wins; it only wins when strictly longer.
+INVALID_NUMBER_SUFFIX
+    : [0-9] ( '_'? [0-9] )* ( '.' [0-9_]* )? ( [eE] [+-]? [0-9] ( '_'? [0-9] )* )? 'n'? [a-zA-Z_$] [a-zA-Z0-9_$]*
+    | '.' [0-9] [0-9_]* ( [eE] [+-]? [0-9] ( '_'? [0-9] )* )? 'n'? [a-zA-Z_$] [a-zA-Z0-9_$]*
+    ;
+
 
 
  // ==========================================================================
@@ -280,15 +346,16 @@ UNTERMINATED_DOUBLE_STRING
 // `Hello\nWorld`
 // `Value: ${x}`
 //
-// In this version, the entire template is recognized as one opaque token.
-// Expressions inside ${...} are NOT separately tokenized yet.
+// The entire template is recognized as one token. ${ ... } may contain nested
+// braces, strings and nested templates, e.g.  `a ${ `b ${c}` } d`.
+// Expressions inside ${...} are NOT separately tokenized or parsed.
 
 TEMPLATE_LITERAL
-    : '`' ( '\\' . | ~[`\\] )* '`'
+    : TEMPLATE_BODY
     ;
 
 UNTERMINATED_TEMPLATE
-    : '`' ( '\\' . | ~[`\\] )* EOF
+    : '`' TEMPLATE_CHAR* EOF
     ;
 
 
@@ -318,19 +385,17 @@ BLOCK_COMMENT_START
 
 
 // ==========================================================================
-// 9. LEGACY HTML-LIKE COMMENTS
+// 9. REGULAR-EXPRESSION LITERALS
 // ==========================================================================
-// Annex B legacy comment forms.
+// '/' is ambiguous: division or the start of a regex. The semantic predicate
+// regexAllowed() (see @lexer::members) looks at the previous significant
+// token. This rule must come before DIVIDE / DIVIDE_ASSIGN.
 //
-// These are recognized as tokens, but full JavaScript restrictions
-// on where these forms may appear are not implemented.
+// NOTE: the old HTML-like comment rules ('<!--' and '-->') were removed: they
+// swallowed the rest of the line in valid code such as  while (n --> 0).
 
-HTML_OPEN_COMMENT
-    : '<!--' ~[\r\n\u2028\u2029]* -> channel(HIDDEN)
-    ;
-
-HTML_CLOSE_COMMENT
-    : '-->' ~[\r\n\u2028\u2029]* -> channel(HIDDEN)
+REGEX_LITERAL
+    : {regexAllowed()}? '/' REGEX_FIRST_CHAR REGEX_CHAR* '/' IdentifierPart*
     ;
 
 
@@ -600,16 +665,16 @@ RIGHT_BRACKET
 // ==========================================================================
 // ECMAScript includes a number of Unicode whitespace characters.
 //
-// Whitespace and line terminators are skipped in this lexer.
-// A parser-oriented implementation may instead preserve line terminators
-// on a hidden channel to support automatic semicolon insertion.
+// Whitespace is skipped. Line terminators go to the HIDDEN channel so the
+// parser can see them (Automatic Semicolon Insertion, restricted productions
+// such as 'return <newline> x').
 
 WS
     : [\t\u000B\u000C\u0020\u00A0\uFEFF]+ -> skip
     ;
 
 LINE_TERMINATOR
-    : [\r\n\u2028\u2029]+ -> skip
+    : [\r\n\u2028\u2029]+ -> channel(HIDDEN)
     ;
 
 
@@ -690,12 +755,14 @@ fragment DOUBLE_STRING_CHARACTER
  // Common JavaScript escape sequences.
 
 fragment ESCAPE_SEQUENCE
-    : '\\' [btnfrv\\'"`]
-    | '\\' '0'
-    | '\\' 'x' HEX_ESCAPE_DIGIT HEX_ESCAPE_DIGIT
+    : '\\' 'x' HEX_ESCAPE_DIGIT HEX_ESCAPE_DIGIT
     | '\\' 'u' HEX_ESCAPE_DIGIT HEX_ESCAPE_DIGIT HEX_ESCAPE_DIGIT HEX_ESCAPE_DIGIT
     | '\\' 'u' '{' HEX_ESCAPE_DIGIT+ '}'
-    | '\\' [1-9]
+    | '\\' [0-9]
+    // Any other character after a backslash is kept as-is: \n \t \' \" \\ \/ \d \. \-
+    // (\x and \u are excluded above so that malformed \xZZ / \u12 stay errors,
+    // and line terminators are handled by LINE_CONTINUATION).
+    | '\\' ~[xu0-9\r\n\u2028\u2029]
     ;
 
  // Line continuation: backslash followed by a line terminator.
@@ -704,6 +771,49 @@ fragment ESCAPE_SEQUENCE
 fragment LINE_CONTINUATION
     : '\\' '\r\n'
     | '\\' [\r\n\u2028\u2029]
+    ;
+
+// Regular-expression fragments
+
+fragment REGEX_FIRST_CHAR
+    : ~[*\\/\r\n\u2028\u2029[]
+    | REGEX_BACKSLASH
+    | REGEX_CLASS
+    ;
+
+fragment REGEX_CHAR
+    : ~[\\/\r\n\u2028\u2029[]
+    | REGEX_BACKSLASH
+    | REGEX_CLASS
+    ;
+
+fragment REGEX_BACKSLASH
+    : '\\' ~[\r\n\u2028\u2029]
+    ;
+
+fragment REGEX_CLASS
+    : '[' ( ~[\]\\\r\n\u2028\u2029] | REGEX_BACKSLASH )* ']'
+    ;
+
+// Template-literal fragments (recursive, so ${ `nested ${templates}` } works)
+
+fragment TEMPLATE_BODY
+    : '`' TEMPLATE_CHAR* '`'
+    ;
+
+fragment TEMPLATE_CHAR
+    : '\\' .
+    | '$' '{' TEMPLATE_EXPR_PART* '}'
+    | '$' {_input.LA(1) != '{'}?
+    | ~[`\\$]
+    ;
+
+fragment TEMPLATE_EXPR_PART
+    : '{' TEMPLATE_EXPR_PART* '}'
+    | TEMPLATE_BODY
+    | '\'' ( '\\' . | ~['\\\r\n] )* '\''
+    | '"' ( '\\' . | ~["\\\r\n] )* '"'
+    | ~[{}`'"]
     ;
 
 // Unicode identifier fragments

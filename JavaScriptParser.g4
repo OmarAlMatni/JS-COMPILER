@@ -6,11 +6,67 @@ options {
 }
 
 // ============================================================
+// Java helpers used by semantic predicates.
+//
+// Automatic Semicolon Insertion (ASI) needs to know whether a line
+// terminator separates two tokens. The lexer puts line terminators on the
+// HIDDEN channel, so the parser can look at the hidden tokens to the left of
+// the next token.
+// ============================================================
+@parser::members {
+    /** True if a line terminator (or a multi-line comment) lies between the previous token and the next one. */
+    private boolean lineTerminatorAhead() {
+        Token next = _input.LT(1);
+        if (next == null || !(_input instanceof BufferedTokenStream)) {
+            return false;
+        }
+        java.util.List<Token> hidden =
+            ((BufferedTokenStream) _input).getHiddenTokensToLeft(next.getTokenIndex());
+        if (hidden == null) {
+            return false;
+        }
+        for (Token t : hidden) {
+            if (t.getType() == JavaScriptLexer.LINE_TERMINATOR) {
+                return true;
+            }
+            if (t.getType() == JavaScriptLexer.MULTI_LINE_COMMENT) {
+                String s = t.getText();
+                if (s.indexOf('\n') >= 0 || s.indexOf('\r') >= 0
+                        || s.indexOf('\u2028') >= 0 || s.indexOf('\u2029') >= 0) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private boolean noLineTerminatorAhead() {
+        return !lineTerminatorAhead();
+    }
+
+    private boolean closeBraceAhead() {
+        return _input.LT(1).getType() == RIGHT_BRACE;
+    }
+
+    /** An expression statement may not start with '{', 'function', 'class' or 'async function'. */
+    private boolean expressionStatementAllowed() {
+        int t = _input.LT(1).getType();
+        if (t == LEFT_BRACE || t == FUNCTION || t == CLASS) {
+            return false;
+        }
+        if (t == ASYNC && _input.LT(2).getType() == FUNCTION) {
+            return false;
+        }
+        return true;
+    }
+}
+
+// ============================================================
 // 1. PROGRAM STRUCTURE
 // ============================================================
 
 program
-    : statement* EOF
+    : (importDeclaration | exportDeclaration | statement)* EOF
     ;
 
 statement
@@ -42,15 +98,26 @@ emptyStatement
     ;
 
 expressionStatement
-    : expression SEMICOLON?
+    : {expressionStatementAllowed()}? expressionSequence eos
     ;
 
 debuggerStatement
-    : DEBUGGER SEMICOLON?
+    : DEBUGGER eos
     ;
 
 labeledStatement
-    : IDENTIFIER COLON statement
+    : identifier COLON statement
+    ;
+
+// End Of Statement (Automatic Semicolon Insertion).
+// A statement ends with ';', or - when the semicolon is omitted - at a line
+// break, before '}', or at the end of the file. Two statements on the same
+// line must be separated by ';'.
+eos
+    : SEMICOLON
+    | EOF
+    | {lineTerminatorAhead()}?
+    | {closeBraceAhead()}?
     ;
 
 // ============================================================
@@ -58,7 +125,7 @@ labeledStatement
 // ============================================================
 
 variableStatement
-    : variableDeclaration SEMICOLON?
+    : variableDeclaration eos
     ;
 
 variableDeclaration
@@ -79,15 +146,27 @@ variableDeclarator
     : bindingPattern (ASSIGN expression)?
     ;
 
-
 bindingPattern
     : bindingIdentifier
     | arrayBindingPattern
     | objectBindingPattern
     ;
 
+// Contextual keywords (async, of, get, set, as, from, target) are ordinary
+// identifiers outside their special positions: `let set = new Set();`
 bindingIdentifier
+    : identifier
+    ;
+
+identifier
     : IDENTIFIER
+    | ASYNC
+    | OF
+    | GET
+    | SET
+    | AS
+    | FROM
+    | TARGET
     ;
 
 bindingElement
@@ -97,20 +176,25 @@ bindingElement
 arrayBindingPattern
     : LEFT_BRACKET
       (COMMA | bindingElement COMMA)*
-      (ELLIPSIS bindingIdentifier | bindingElement)?
+      (ELLIPSIS bindingPattern | bindingElement)?
       RIGHT_BRACKET
     ;
 
 objectBindingPattern
-    : LEFT_BRACE
-      (bindingProperty (COMMA bindingProperty)* COMMA?)?
-      RIGHT_BRACE
+    : LEFT_BRACE RIGHT_BRACE
+    | LEFT_BRACE bindingRestProperty RIGHT_BRACE
+    | LEFT_BRACE bindingProperty (COMMA bindingProperty)*
+      (COMMA bindingRestProperty | COMMA)? RIGHT_BRACE
     ;
 
 bindingProperty
-    : ELLIPSIS bindingIdentifier
-    | propertyName COLON bindingElement
+    : propertyName COLON bindingElement
     | bindingIdentifier (ASSIGN expression)?
+    ;
+
+// {...rest}: must be the LAST property, no trailing comma after it, and only an identifier.
+bindingRestProperty
+    : ELLIPSIS bindingIdentifier
     ;
 
 
@@ -119,7 +203,7 @@ bindingProperty
 // ============================================================
 
 ifStatement
-    : IF LEFT_PAREN expression RIGHT_PAREN statement
+    : IF LEFT_PAREN expressionSequence RIGHT_PAREN statement
       (ELSE statement)?
     ;
 
@@ -127,10 +211,9 @@ ifStatement
 // 4. LOOPS
 // ============================================================
 
-
 iterationStatement
-    : WHILE LEFT_PAREN expression RIGHT_PAREN statement
-    | DO statement WHILE LEFT_PAREN expression RIGHT_PAREN SEMICOLON?
+    : WHILE LEFT_PAREN expressionSequence RIGHT_PAREN statement
+    | DO statement WHILE LEFT_PAREN expressionSequence RIGHT_PAREN SEMICOLON?
     | FOR AWAIT LEFT_PAREN forAwaitOfControl RIGHT_PAREN statement
     | FOR LEFT_PAREN forControl RIGHT_PAREN statement
     ;
@@ -140,14 +223,13 @@ forAwaitOfControl
     | expression OF expression
     ;
 
-
 forControl
-    : variableDeclaration IN expression
+    : variableDeclaration IN expressionSequence
     | variableDeclaration OF expression
-    | expression IN expression
+    | expression IN expressionSequence
     | expression OF expression
-    | expression? SEMICOLON expression? SEMICOLON expression?
-    | variableDeclaration SEMICOLON expression? SEMICOLON expression?
+    | expressionSequence? SEMICOLON expressionSequence? SEMICOLON expressionSequence?
+    | variableDeclaration SEMICOLON expressionSequence? SEMICOLON expressionSequence?
     ;
 
 // ============================================================
@@ -155,17 +237,17 @@ forControl
 // ============================================================
 
 switchStatement
-    : SWITCH LEFT_PAREN expression RIGHT_PAREN
+    : SWITCH LEFT_PAREN expressionSequence RIGHT_PAREN
       LEFT_BRACE switchClause* RIGHT_BRACE
     ;
 
 switchClause
-    : CASE expression COLON statement*
+    : CASE expressionSequence COLON statement*
     | DEFAULT COLON statement*
     ;
 
 // ============================================================
-// 6. FUNCTION DECLARATIONS AND EXPRESSIONS
+// 6. FUNCTIONS
 // ============================================================
 
 functionDeclaration
@@ -181,28 +263,36 @@ functionExpression
     ;
 
 formalParameterList
-    : formalParameter (COMMA formalParameter)* COMMA?
+    : formalParameter (COMMA formalParameter)* (COMMA restParameter | COMMA)?
+    | restParameter
     ;
 
 formalParameter
-    : ELLIPSIS bindingPattern
-    | bindingPattern (ASSIGN expression)?
+    : bindingPattern (ASSIGN expression)?
     ;
 
+// function f(a, ...rest)  -  must be last, no trailing comma, no default value.
+// (The rest parameter may itself be a pattern: function f(...[x, y]) {} is valid.)
+restParameter
+    : ELLIPSIS bindingPattern
+    ;
+
+// Restricted productions: no line terminator between the keyword and its operand.
+
 returnStatement
-    : RETURN expression? SEMICOLON?
+    : RETURN ({noLineTerminatorAhead()}? expressionSequence)? eos
     ;
 
 breakStatement
-    : BREAK bindingIdentifier? SEMICOLON?
+    : BREAK ({noLineTerminatorAhead()}? bindingIdentifier)? eos
     ;
 
 continueStatement
-    : CONTINUE bindingIdentifier? SEMICOLON?
+    : CONTINUE ({noLineTerminatorAhead()}? bindingIdentifier)? eos
     ;
 
 throwStatement
-    : THROW expression SEMICOLON?
+    : THROW {noLineTerminatorAhead()}? expressionSequence eos
     ;
 
 // ============================================================
@@ -210,13 +300,20 @@ throwStatement
 // ============================================================
 
 arrowFunction
-    : ASYNC? arrowParameters ARROW
-      (expression | blockStatement)
+    : ASYNC? arrowParameters {noLineTerminatorAhead()}? ARROW arrowBody
     ;
 
 arrowParameters
     : bindingIdentifier
     | LEFT_PAREN formalParameterList? RIGHT_PAREN
+    ;
+
+// blockStatement is listed FIRST so that `() => {}` and `x => { a }` have a
+// block body (as in JavaScript), not an object-literal body. Use `x => ({})`
+// to return an object.
+arrowBody
+    : blockStatement
+    | expression
     ;
 
 // ============================================================
@@ -240,11 +337,11 @@ finallyClause
 // ============================================================
 
 withStatement
-    : WITH LEFT_PAREN expression RIGHT_PAREN statement
+    : WITH LEFT_PAREN expressionSequence RIGHT_PAREN statement
     ;
 
 // ============================================================
-// 10. CLASS DECLARATIONS
+// 10. CLASSES
 // ============================================================
 
 classDeclaration
@@ -263,13 +360,75 @@ classBody
 
 classElement
     : SEMICOLON
-    | STATIC? propertyName LEFT_PAREN formalParameterList? RIGHT_PAREN
-      blockStatement
-    | STATIC? propertyName ASSIGN expression SEMICOLON?
+    | STATIC blockStatement                 // static initialization block
+    | STATIC? methodDefinition
+    | STATIC? fieldDefinition
+    ;
+
+methodDefinition
+    : (GET | SET) classElementName
+      LEFT_PAREN formalParameterList? RIGHT_PAREN blockStatement
+    | ASYNC? MULTIPLY? classElementName
+      LEFT_PAREN formalParameterList? RIGHT_PAREN blockStatement
+    ;
+
+fieldDefinition
+    : classElementName (ASSIGN expression)? eos
+    ;
+
+classElementName
+    : propertyName
+    | PRIVATE_IDENTIFIER
     ;
 
 // ============================================================
-// 11. EXPRESSIONS
+// 11. MODULES
+// ============================================================
+
+importDeclaration
+    : IMPORT importClause FROM STRING_LITERAL eos
+    | IMPORT STRING_LITERAL eos
+    ;
+
+importClause
+    : identifier (COMMA (namespaceImport | namedImports))?
+    | namespaceImport
+    | namedImports
+    ;
+
+namespaceImport
+    : MULTIPLY AS identifier
+    ;
+
+namedImports
+    : LEFT_BRACE (importSpecifier (COMMA importSpecifier)* COMMA?)? RIGHT_BRACE
+    ;
+
+importSpecifier
+    : identifierName (AS identifier)?
+    ;
+
+exportDeclaration
+    : EXPORT MULTIPLY (AS identifierName)? FROM STRING_LITERAL eos
+    | EXPORT namedExports (FROM STRING_LITERAL)? eos
+    | EXPORT DEFAULT functionExpression
+    | EXPORT DEFAULT classExpression
+    | EXPORT DEFAULT expression eos
+    | EXPORT variableStatement
+    | EXPORT functionDeclaration
+    | EXPORT classDeclaration
+    ;
+
+namedExports
+    : LEFT_BRACE (exportSpecifier (COMMA exportSpecifier)* COMMA?)? RIGHT_BRACE
+    ;
+
+exportSpecifier
+    : identifierName (AS identifierName)?
+    ;
+
+// ============================================================
+// 12. EXPRESSIONS
 //
 // IMPORTANT:
 // All operators are handled by ONE directly left-recursive
@@ -279,7 +438,15 @@ classElement
 // to LOWER precedence.
 //
 // <assoc=right> is used for right-associative operations.
+//
+// `expression` does NOT contain the comma operator (so that arguments,
+// array elements and property values can use it). The comma operator lives
+// in expressionSequence, used where JavaScript allows a full Expression.
 // ============================================================
+
+expressionSequence
+    : expression (COMMA expression)*
+    ;
 
 expression
 
@@ -293,28 +460,35 @@ expression
     // Function calls.
     | expression arguments
 
-    // Dot member access: object.property
+    // Dot member access: object.property / object.#private
     | expression DOT identifierName
+    | expression DOT PRIVATE_IDENTIFIER
 
     // Computed member access: object[index]
-    | expression LEFT_BRACKET expression RIGHT_BRACKET
+    | expression LEFT_BRACKET expressionSequence RIGHT_BRACKET
 
     // Optional chaining.
     | expression OPTIONAL_CHAIN identifierName
-    | expression OPTIONAL_CHAIN LEFT_BRACKET expression RIGHT_BRACKET
+    | expression OPTIONAL_CHAIN LEFT_BRACKET expressionSequence RIGHT_BRACKET
     | expression OPTIONAL_CHAIN arguments
+
+    // Tagged template: tag`text ${x}`
+    | expression templateLiteral
 
     // --------------------------------------------------------
     // LEVEL 2: POSTFIX OPERATORS
+    // No line terminator allowed before ++ / --.
     // --------------------------------------------------------
 
-    | expression INCREMENT
-    | expression DECREMENT
+    | expression {noLineTerminatorAhead()}? INCREMENT
+    | expression {noLineTerminatorAhead()}? DECREMENT
 
     // --------------------------------------------------------
     // LEVEL 3: PREFIX / UNARY OPERATORS
     // --------------------------------------------------------
 
+    | INCREMENT expression
+    | DECREMENT expression
     | DELETE expression
     | VOID expression
     | TYPEOF expression
@@ -409,23 +583,30 @@ expression
     // LEVEL 11: CONDITIONAL / TERNARY OPERATOR
     // Right-associative.
     // Example: a ? b : c ? d : e
+    //
+    // The "else" branch is parsed by ternaryAlternative (which restarts
+    // precedence) so that  a ? b : c = d  means  a ? b : (c = d).
     // --------------------------------------------------------
 
-    | <assoc=right>
-      expression QUESTION expression COLON expression
+    | expression QUESTION expression COLON ternaryAlternative
 
     // --------------------------------------------------------
     // LEVEL 12: ASSIGNMENT OPERATORS
     // Right-associative.
     // Example: a = b = 3
+    // (Validity of the left side is checked after parsing, see Main.java)
     // --------------------------------------------------------
 
     | <assoc=right>
       expression assignmentOperator expression
     ;
 
+ternaryAlternative
+    : expression
+    ;
+
 // ============================================================
-// 12. ASSIGNMENT OPERATORS
+// 13. ASSIGNMENT OPERATORS
 // ============================================================
 
 assignmentOperator
@@ -448,38 +629,66 @@ assignmentOperator
     ;
 
 // ============================================================
-// 13. PRIMARY EXPRESSIONS
+// 14. PRIMARY EXPRESSIONS
 // ============================================================
 
+// ORDER MATTERS: `async` is also an ordinary identifier, so the longer forms
+// that start with it (async arrow, async function) must be tried first.
 primaryExpression
-    : bindingIdentifier
+    : arrowFunction
+    | yieldExpression
+    | newExpression
+    | atom
+    ;
+
+atom
+    : functionExpression
+    | classExpression
+    | NEW DOT TARGET
+    | IMPORT DOT identifierName
+    | IMPORT LEFT_PAREN expression (COMMA expression)? COMMA? RIGHT_PAREN
+    | LEFT_PAREN expressionSequence RIGHT_PAREN
+    | arrayLiteral
+    | objectLiteral
+    | templateLiteral
+    | REGEX_LITERAL
     | literal
     | THIS
     | SUPER
-    | arrayLiteral
-    | objectLiteral
-    | functionExpression
-    | arrowFunction
-    | classExpression
-    | templateLiteral
-    | yieldExpression
-    | NEW expression arguments?
-    | LEFT_PAREN expression RIGHT_PAREN
+    | identifier
+    ;
+
+// `new` binds to a member expression WITHOUT calls, then takes its own
+// argument list:  new a.B(1).c  =  (new (a.B)(1)).c
+newExpression
+    : NEW newCallee arguments?
+    ;
+
+newCallee
+    : newCallee DOT identifierName
+    | newCallee DOT PRIVATE_IDENTIFIER
+    | newCallee LEFT_BRACKET expressionSequence RIGHT_BRACKET
+    | newExpression
+    | atom
     ;
 
 yieldExpression
-    : YIELD expression?
-    | YIELD MULTIPLY expression
+    : YIELD ({noLineTerminatorAhead()}? (MULTIPLY expression | expression))?
     ;
 
 // ============================================================
-// 14. LITERALS
+// 15. LITERALS
 // ============================================================
 
 literal
     : NULL
     | BOOLEAN_LITERAL
-    | INTEGER_NUMBER
+    | numericLiteral
+    | STRING_LITERAL
+    ;
+
+numericLiteral
+    : INTEGER_NUMBER
     | FLOAT_NUMBER
     | HEX_NUMBER
     | OCTAL_NUMBER
@@ -487,16 +696,15 @@ literal
     | LEGACY_OCTAL_NUMBER
     | NON_OCTAL_DECIMAL
     | BIGINT_LITERAL
-    | STRING_LITERAL
     ;
 
-// The lexer currently recognizes an entire template as one token.
+// The lexer recognizes an entire template (including ${...}) as one token.
 templateLiteral
     : TEMPLATE_LITERAL
     ;
 
 // ============================================================
-// 15. FUNCTION ARGUMENTS
+// 16. FUNCTION ARGUMENTS
 // ============================================================
 
 arguments
@@ -513,13 +721,12 @@ argument
     ;
 
 // ============================================================
-// 16. ARRAY LITERALS
+// 17. ARRAY LITERALS
 // ============================================================
 
-
-
+// Elements are separated by one or more commas (extra commas = holes).
 arrayLiteral
-    : LEFT_BRACKET (COMMA | arrayElement)* RIGHT_BRACKET
+    : LEFT_BRACKET COMMA* (arrayElement (COMMA+ arrayElement)* COMMA*)? RIGHT_BRACKET
     ;
 
 arrayElement
@@ -527,9 +734,8 @@ arrayElement
     | expression
     ;
 
-
 // ============================================================
-// 17. OBJECT LITERALS
+// 18. OBJECT LITERALS
 // ============================================================
 
 objectLiteral
@@ -543,21 +749,22 @@ propertyDefinitionList
 propertyDefinition
     : ELLIPSIS expression
     | propertyName COLON expression
+    | (GET | SET) propertyName
+      LEFT_PAREN formalParameterList? RIGHT_PAREN blockStatement
+    | ASYNC? MULTIPLY? propertyName
+      LEFT_PAREN formalParameterList? RIGHT_PAREN blockStatement
     | bindingIdentifier (ASSIGN expression)?
-    | propertyName LEFT_PAREN formalParameterList? RIGHT_PAREN
-      blockStatement
     ;
 
 propertyName
     : identifierName
     | STRING_LITERAL
-    | INTEGER_NUMBER
-    | FLOAT_NUMBER
+    | numericLiteral
     | LEFT_BRACKET expression RIGHT_BRACKET
     ;
 
 // ============================================================
-// 18. IDENTIFIER NAMES
+// 19. IDENTIFIER NAMES
 //
 // JavaScript permits many keywords as property names.
 // Examples: object.default, object.class, object.return
@@ -574,4 +781,5 @@ identifierName
     | IMPLEMENTS | INTERFACE | PACKAGE | PRIVATE
     | PROTECTED | PUBLIC | STATIC | ASYNC | OF
     | GET | SET | AS | FROM | TARGET
+    | NULL | BOOLEAN_LITERAL
     ;
