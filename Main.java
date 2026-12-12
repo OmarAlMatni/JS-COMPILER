@@ -24,11 +24,11 @@ public class Main {
                 return "Invalid or unexpected token (unterminated template literal)";
             case "UNTERMINATED_COMMENT":
                 return "Invalid or unexpected token (unterminated multi-line comment)";
-            case "INVALID_HEX_LITERAL":
+            case "INVALID_HEX_NUMBER":
                 return "Invalid or unexpected token (malformed hexadecimal literal)";
-            case "INVALID_OCTAL_LITERAL":
+            case "INVALID_OCTAL_NUMBER":
                 return "Invalid or unexpected token (malformed octal literal)";
-            case "INVALID_BINARY_LITERAL":
+            case "INVALID_BINARY_NUMBER":
                 return "Invalid or unexpected token (malformed binary literal)";
             case "INVALID_EXPONENT":
                 return "Invalid or unexpected token (malformed exponent)";
